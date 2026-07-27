@@ -5,6 +5,9 @@
 #ifdef WIFI_SSID
   #include <WiFi.h>
 #endif
+#ifdef NESSO_AUTO_FLIP
+  #include "NessoOrientation.h"
+#endif
 
 #ifndef AUTO_OFF_MILLIS
   #define AUTO_OFF_MILLIS     15000   // 15 seconds
@@ -123,9 +126,9 @@ class HomeScreen : public UIScreen {
     if (batteryPercentage < 0) batteryPercentage = 0; // Clamp to 0%
     if (batteryPercentage > 100) batteryPercentage = 100; // Clamp to 100%
 
-    // battery icon
-    int iconWidth = 24;
-    int iconHeight = 10;
+    // battery icon (sized to comfortably fit "100%" inside)
+    int iconWidth = 34;
+    int iconHeight = 12;
     int iconX = display.width() - iconWidth - 5; // Position the icon near the top-right corner
     int iconY = 0;
     display.setColor(DisplayDriver::GREEN);
@@ -139,6 +142,23 @@ class HomeScreen : public UIScreen {
     // fill the battery based on the percentage
     int fillWidth = (batteryPercentage * (iconWidth - 4)) / 100;
     display.fillRect(iconX + 2, iconY + 2, fillWidth, iconHeight - 4);
+
+    // percentage text, centered inside the icon. Drawn on its own dark
+    // backdrop so it stays legible regardless of how much of the icon
+    // behind it is green fill vs. empty -- plain light text on green
+    // fill has poor contrast since both are light colors.
+    char pct_tmp[6];
+    sprintf(pct_tmp, "%d%%", batteryPercentage);
+    display.setTextSize(1);
+    int pct_width = display.getTextWidth(pct_tmp);
+    int pct_x = iconX + (iconWidth - pct_width) / 2;
+
+    display.setColor(DisplayDriver::DARK);
+    display.fillRect(pct_x - 1, iconY + 1, pct_width + 2, iconHeight - 2);
+
+    display.setColor(DisplayDriver::LIGHT);
+    display.setCursor(pct_x, iconY + 2);
+    display.print(pct_tmp);
 
     // show muted icon if buzzer is muted
 #ifdef PIN_BUZZER
@@ -236,7 +256,6 @@ public:
       }
     } else if (_page == HomePage::RECENT) {
       the_mesh.getRecentlyHeard(recent, UI_RECENT_LIST_SIZE);
-      display.setColor(DisplayDriver::GREEN);
       int y = 20;
       for (int i = 0; i < UI_RECENT_LIST_SIZE; i++, y += 11) {
         auto a = &recent[i];
@@ -250,13 +269,43 @@ public:
           sprintf(tmp, "%dh", secs / (60*60));
         }
 
-        int timestamp_width = display.getTextWidth(tmp);
-        int max_name_width = display.width() - timestamp_width - 1;
+        // hop count -- how many nodes this advert was relayed through
+        // ('D' = heard directly, no relay)
+        int hops = a->path_len & 63;
+        char hop_tmp[6];
+        if (hops == 0) {
+          strcpy(hop_tmp, "[D]");
+        } else if (hops > 9) {
+          strcpy(hop_tmp, "[9+]");
+        } else {
+          sprintf(hop_tmp, "[%d]", hops);
+        }
 
+        // SNR of the last hop into this node, at time of receipt
+        char snr_tmp[8];
+        sprintf(snr_tmp, "%.0fdB", a->snr);
+
+        const int gap = 6;
+        int timestamp_width = display.getTextWidth(tmp);
+        int hop_width = display.getTextWidth(hop_tmp);
+        int snr_width = display.getTextWidth(snr_tmp);
+        int max_name_width = display.width() - timestamp_width - hop_width - snr_width - gap*3;
+
+        display.setColor(DisplayDriver::GREEN);
         char filtered_recent_name[sizeof(a->name)];
         display.translateUTF8ToBlocks(filtered_recent_name, a->name, sizeof(filtered_recent_name));
         display.drawTextEllipsized(0, y, max_name_width, filtered_recent_name);
-        display.setCursor(display.width() - timestamp_width - 1, y);
+
+        display.setColor(DisplayDriver::YELLOW);
+        display.setCursor(display.width() - timestamp_width - gap - snr_width - gap - hop_width, y);
+        display.print(hop_tmp);
+
+        display.setColor(DisplayDriver::LIGHT);
+        display.setCursor(display.width() - timestamp_width - gap - snr_width, y);
+        display.print(snr_tmp);
+
+        display.setColor(DisplayDriver::GREEN);
+        display.setCursor(display.width() - timestamp_width, y);
         display.print(tmp);
       }
     } else if (_page == HomePage::RADIO) {
@@ -712,6 +761,10 @@ bool UITask::isButtonPressed() const {
 }
 
 void UITask::loop() {
+#ifdef NESSO_AUTO_FLIP
+  nessoOrientationLoop();
+#endif
+
   char c = 0;
 #if UI_HAS_JOYSTICK
   int ev = user_btn.check();
